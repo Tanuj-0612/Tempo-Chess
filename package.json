@@ -3,11 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
-    "start": ".venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8765 --no-access-log",
-    "dev": "vite",
+    "build": "node scripts/assets.mjs && tsc --noEmit && vite build",
+    "start": "npm run build && vite preview --host 127.0.0.1 --port 8765 --strictPort",
+    "dev": "node scripts/assets.mjs && vite",
     "test:ui": "playwright test",
-    "test": ".venv/bin/python -m unittest -v"
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "benchmark": "node scripts/benchmark.mjs",
+    "test:reference": ".venv/bin/python -m unittest -v"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.1",
@@ -18,11 +20,13 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
     "chess.js": "^1.4.0",
+    "fflate": "0.8.4",
     "lucide-react": "^1.97.0",
     "prettier": "^3.10.3",
     "react": "^19.3.1",
     "react-chessboard": "^5.12.4",
     "react-dom": "^19.3.1",
+    "stockfish": "19.0.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "vite": "^7.3.8"

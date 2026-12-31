@@ -1,0 +1,119 @@
+{
+  "cases": [
+    [
+      [
+        0,
+        true
+      ],
+      "Best"
+    ],
+    [
+      [
+        0,
+        true,
+        true
+      ],
+      "Book"
+    ],
+    [
+      [
+        0,
+        true,
+        false,
+        true
+      ],
+      "Brilliant"
+    ],
+    [
+      [
+        0,
+        true,
+        false,
+        false,
+        true
+      ],
+      "Great"
+    ],
+    [
+      [
+        10,
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      "Miss"
+    ],
+    [
+      [
+        0
+      ],
+      "Excellent"
+    ],
+    [
+      [
+        2.1
+      ],
+      "Good"
+    ],
+    [
+      [
+        5.1
+      ],
+      "Inaccuracy"
+    ],
+    [
+      [
+        10.1
+      ],
+      "Mistake"
+    ],
+    [
+      [
+        20.1
+      ],
+      "Blunder"
+    ]
+  ],
+  "rows": [
+    {
+      "before": 12,
+      "after": 4,
+      "color": "white",
+      "loss": 0.7
+    },
+    {
+      "before": 4,
+      "after": 55,
+      "color": "black",
+      "loss": 4.7
+    },
+    {
+      "before": 55,
+      "after": 52,
+      "color": "white",
+      "loss": 0
+    },
+    {
+      "before": 52,
+      "after": 142,
+      "color": "black",
+      "loss": 7.9
+    },
+    {
+      "before": 142,
+      "after": -319,
+      "color": "white",
+      "loss": 39
+    },
+    {
+      "before": -319,
+      "after": -26,
+      "color": "black",
+      "loss": 24
+    }
+  ],
+  "white": 28.9,
+  "black": 50.0
+}

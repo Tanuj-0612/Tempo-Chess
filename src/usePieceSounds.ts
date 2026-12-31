@@ -32,7 +32,7 @@ export function usePieceSounds() {
   useEffect(() => {
     const bank = clips.current;
     for (const name of sounds) {
-      bank.set(name, new Audio("/sounds/" + name + ".wav"));
+      bank.set(name, new Audio("./sounds/" + name + ".wav"));
     }
     return () => {
       bank.forEach((clip) => clip.pause());

@@ -2,11 +2,11 @@ import { defineConfig } from "@playwright/test";
 const local = "http://127.0.0.1:8766";
 export default defineConfig({
   testDir: "./tests",
+  testMatch: "**/*.spec.ts",
   workers: 1,
   timeout: 65000,
   webServer: {
-    command:
-      ".venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8766 --no-access-log",
+    command: "node scripts/static.mjs",
     url: local,
     gracefulShutdown: { signal: "SIGTERM", timeout: 8000 },
   },

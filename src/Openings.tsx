@@ -1,3 +1,4 @@
+import { openings } from "./catalog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
@@ -17,7 +18,6 @@ import {
 } from "lucide-react";
 import { Preview } from "./Dashboard";
 import {
-  api,
   Color,
   date,
   family,
@@ -29,7 +29,6 @@ import {
 } from "./model";
 import { lessons } from "./lessons";
 import {
-  Entry,
   colorAt,
   mastery,
   numberMove,
@@ -294,19 +293,18 @@ export default function Openings({
   const scroll = useRef(0);
   const [now, tick] = useState(Date.now);
   useEffect(() => {
-    const controller = new AbortController();
+    let active = true;
     fail("");
-    api<Entry[]>("openings", undefined, controller.signal)
-      .then((rows) => fill(prepare(rows)))
+    openings()
+      .then((rows) => {
+        if (active) fill(prepare(rows));
+      })
       .catch((e) => {
-        if (!controller.signal.aborted)
-          fail(
-            e.message === "Not Found"
-              ? "This server is running an older version of Tempo. Restart it to load the opening catalog."
-              : e.message,
-          );
+        if (active) fail(e.message);
       });
-    return () => controller.abort();
+    return () => {
+      active = false;
+    };
   }, [retry]);
   useEffect(() => {
     const t = setInterval(() => tick(Date.now()), 60000);

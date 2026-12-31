@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import {
   LayoutGrid,
@@ -15,7 +15,17 @@ import {
 import "@fontsource-variable/inter";
 import "@fontsource-variable/manrope";
 import "./style.css";
-import { api, Game, Library, query, Score, sample } from "./model";
+import { Game, Library, sample } from "./model";
+import { download } from "./archive";
+import { samples } from "./catalog";
+import { EnginePicker } from "./EnginePicker";
+import {
+  restored,
+  storageMessage,
+  subscribe,
+  saveLibrary,
+  scoresFor,
+} from "./session";
 import Dashboard from "./Dashboard";
 import Openings from "./Openings";
 import Studio from "./Studio";
@@ -117,7 +127,8 @@ function ImportBox({
         </div>
         <p className="row note">
           <DatabaseZap />
-          Games and reviews stay in memory until the local server stops.
+          Games and reviews stay in this tab. Opening progress stays in this
+          browser.
         </p>
         <button className="primary wide" disabled={!name.trim()}>
           <Download />
@@ -128,10 +139,12 @@ function ImportBox({
   );
 }
 function App() {
-  const [lib, setLib] = useState(empty),
+  const [lib, setLib] = useState(restored ?? empty),
     [modal, show] = useState(false),
     [menu, openMenu] = useState(false);
-  const [scores, setScores] = useState<Record<string, Score>>({});
+  const [scores, setScores] = useState(() => scoresFor(lib));
+  const storageWarning = useSyncExternalStore(subscribe, storageMessage);
+  useEffect(() => subscribe(() => setScores(scoresFor(lib))), [lib]);
   const [openings, setOpenings] = useState(location.hash === "#openings");
   const [catalogVisit, revisit] = useState(0);
   const [openingTab, openingSection] = useState(0);
@@ -152,64 +165,77 @@ function App() {
   const [studio, setStudio] = useState<{ game: Game; review: boolean } | null>(
     null,
   );
-  const [error, warn] = useState(""),
-    [loading, setLoading] = useState(false);
-  const version = useRef(0),
+  const [loading, setLoading] = useState(false);
+  const request = useRef<AbortController | null>(null),
     scroll = useRef(0);
-  const load = useCallback(async (user = "", days?: number, force = false) => {
-    const id = ++version.current;
+  async function load(user = sample, days = 90, automatic = false) {
+    request.current?.abort();
+    const control = new AbortController();
+    request.current = control;
+    user = user.toLowerCase();
     show(false);
     openMenu(false);
-    warn("");
     setLoading(true);
+    let current: Library = {
+      ...empty,
+      user,
+      days,
+      games: user === lib.user && days === lib.days ? lib.games : [],
+      running: true,
+      progress: "Checking games…",
+    };
+    setLib(current);
+    setScores(scoresFor(current));
     try {
-      const data = await api<{ user: string }>("import", { user, days, force });
-      if (id !== version.current) return;
-      user = data.user;
-      setLib((prev) =>
-        prev.user === user
-          ? { ...prev, running: true, error: "" }
-          : { ...empty, user, running: true, progress: "Checking games…" },
-      );
-      let known = -1;
-      while (id === version.current) {
-        const reply = await api<Library>(
-          "games?" + new URLSearchParams({ user, known: String(known) }),
-        );
-        if (id !== version.current) return;
-        known = reply.known;
-        setLib((prev) => ({
-          ...reply,
-          games: reply.append
-            ? reply.games.length
-              ? prev.games.concat(reply.games)
-              : prev.games
-            : reply.games,
-        }));
-        if (!reply.running) break;
-        await new Promise((r) =>
-          setTimeout(r, Math.min(5000, 850 + known / 5)),
-        );
-      }
-      const s = await api<Record<string, Score>>(
-        "reviewed?" + new URLSearchParams({ user }),
-      );
-      if (id === version.current) setScores(s);
+      const games =
+        user === sample
+          ? await samples()
+          : await download(
+              user,
+              days,
+              current.games,
+              control.signal,
+              (games, progress) => {
+                if (control.signal.aborted) return;
+                current = { ...current, games, progress };
+                setLib(current);
+              },
+              automatic ? lib.synced : 0,
+            );
+      current = { ...current, games, synced: Date.now() / 1000 };
     } catch (e) {
-      if (id === version.current) {
-        warn((e as Error).message);
-        setLib((l) => ({ ...l, running: false }));
-      }
-    } finally {
-      if (id === version.current) setLoading(false);
+      current = { ...current, error: (e as Error).message };
     }
+    if (control.signal.aborted) return;
+    current = {
+      ...current,
+      known: current.games.length,
+      running: false,
+      progress: "",
+    };
+    setLib(current);
+    setScores(scoresFor(current));
+    setLoading(false);
+    if (!current.error) saveLibrary(current);
+  }
+  useEffect(() => {
+    if (!restored) void load();
+    return () => request.current?.abort();
   }, []);
   useEffect(() => {
-    load();
-    return () => {
-      version.current++;
+    if (loading || studio || !lib.user || lib.user === sample || lib.error)
+      return;
+    const refresh = () => {
+      if (!document.hidden && Date.now() / 1000 - lib.synced >= 300)
+        void load(lib.user, lib.days, true);
     };
-  }, [load]);
+    const timer = setInterval(refresh, 60000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [lib, studio, loading]);
   useEffect(() => {
     const close = () => openMenu(false);
     window.addEventListener("click", close);
@@ -219,22 +245,15 @@ function App() {
     leaveOpenings();
     if (studio) {
       setStudio(null);
-      load(lib.user);
+
       requestAnimationFrame(() => window.scrollTo(0, scroll.current));
     } else window.scrollTo(0, 0);
   };
-  const enter = async (g: Game, review: boolean) => {
-    try {
-      const game = g.id
-        ? await api<Game>("game?" + query(lib.user, g.id))
-        : blank;
-      if (!studio) scroll.current = window.scrollY;
-      leaveOpenings();
-      setStudio({ game, review });
-      window.scrollTo(0, 0);
-    } catch (e) {
-      warn((e as Error).message);
-    }
+  const enter = (game: Game, review: boolean) => {
+    if (!studio) scroll.current = window.scrollY;
+    leaveOpenings();
+    setStudio({ game, review });
+    window.scrollTo(0, 0);
   };
   const demo = lib.user === sample;
   return (
@@ -271,7 +290,6 @@ function App() {
             <button
               className={openings ? "active" : ""}
               onClick={() => {
-                if (studio) load(lib.user);
                 openingSection(0);
                 if (openings) revisit((x) => x + 1);
                 else location.hash = "openings";
@@ -288,10 +306,7 @@ function App() {
               Analysis board
             </button>
           </nav>
-          <span className="engine row">
-            <i />
-            Stockfish 19
-          </span>
+          <EnginePicker />
           <div className="account">
             <button
               onClick={(e) => {
@@ -327,18 +342,35 @@ function App() {
                   <Grid2x2 />
                   Sample games{demo && <Check />}
                 </button>
+                <div className="engineLinks">
+                  Stockfish.js 19.0.2
+                  <div>
+                    <a
+                      href="generated/GPL-3.0.txt"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      GPL v3
+                    </a>{" "}
+                    ·{" "}
+                    <a
+                      href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Source code
+                    </a>
+                  </div>
+                </div>
               </div>
             )}
           </div>
         </div>
       </header>
       <main className="shell">
-        {error && (
+        {storageWarning && (
           <div role="alert" className="notice">
-            {error}
-            <button onClick={() => warn("")}>
-              <X />
-            </button>
+            {storageWarning}
           </div>
         )}
         {openings && (
@@ -358,7 +390,7 @@ function App() {
             scores={scores}
             loading={loading}
             enter={enter}
-            refresh={() => load(lib.user, lib.days, true)}
+            refresh={() => load(lib.user, lib.days)}
             show={() => show(true)}
           />
         </div>

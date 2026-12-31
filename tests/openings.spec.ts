@@ -17,7 +17,7 @@ async function move(page: Page, from: string, to: string) {
 test("every local opening can be played on the training board", async ({
   request,
 }) => {
-  const lines = await (await request.get("/api/openings")).json();
+  const lines = await (await request.get("/generated/openings.json")).json();
   expect(lines).toHaveLength(3865);
   const ids = new Set<string>();
   for (const line of lines) {

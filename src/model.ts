@@ -64,38 +64,7 @@ export type Row = {
   loss: number;
   explanation: string;
 };
-export type Job = {
-  status: string;
-  done: number;
-  total: number;
-  error?: string;
-  result?: { rows: Row[]; accuracy: Score };
-};
 export const sample = "@sample";
-export async function api<T>(
-  path: string,
-  body?: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
-  const r = await fetch("/api/" + path, {
-    signal,
-    ...(body === undefined
-      ? {}
-      : {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-  });
-  const data = await r.json();
-  if (!r.ok)
-    throw new Error(
-      typeof data.detail === "string"
-        ? data.detail
-        : "Could not complete request.",
-    );
-  return data;
-}
 export const clock = (s: string) => {
   const [secs, inc] = s.split("+");
   return s.includes("/")
@@ -106,8 +75,6 @@ export const clock = (s: string) => {
 };
 export const opponent = (g: Game) => (g.color === "white" ? g.black : g.white);
 export const family = (g: Game) => g.opening.split(":")[0];
-export const query = (user: string, gid: string) =>
-  new URLSearchParams({ user, gid }).toString();
 export const times = (n: number) =>
   new Date(n * 1000).toLocaleTimeString("en-US", {
     hour: "numeric",

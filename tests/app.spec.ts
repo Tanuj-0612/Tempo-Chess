@@ -7,7 +7,7 @@ test("dashboard, review, analysis and return", async ({ page }) => {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Player menu" }).click();
-  await page.getByText("Sample games", { exact: true }).last().click();
+  await page.locator(".menu").getByText("Sample games").click();
   await page.locator(".card").first().waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page.setViewportSize({ width: 390, height: 880 });

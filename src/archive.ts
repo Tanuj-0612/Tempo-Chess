@@ -1,0 +1,111 @@
+import type { Game } from "./model";
+
+async function get<T>(path: string, signal: AbortSignal): Promise<T> {
+  for (const delay of [0, 1000, 3000]) {
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    signal.throwIfAborted();
+    let response: Response;
+    try {
+      response = await fetch("https://api.chess.com/pub/player/" + path, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+      });
+    } catch {
+      continue;
+    }
+    if (response.ok) return response.json();
+    if (response.status === 404)
+      throw Error("No archive found. Check the Chess.com username.");
+    if (response.status === 429)
+      throw Error("Chess.com is busy. Wait a minute and refresh.");
+    if (response.status === 403) break;
+  }
+  throw Error(
+    "Chess.com did not allow the request or is unreachable. Check your connection and retry.",
+  );
+}
+export async function download(
+  user: string,
+  days: number,
+  existing: Game[],
+  signal: AbortSignal,
+  progress: (games: Game[], label: string) => void,
+  lastSync = 0,
+) {
+  if (!/^[a-z0-9_-]{1,50}$/.test(user))
+    throw Error("Enter a Chess.com username.");
+  const cutoff = days ? Date.now() / 1000 - days * 86400 : 0;
+  const prefix = user + "/games/";
+  const { archives } = await get<{ archives: string[] }>(
+    prefix + "archives",
+    signal,
+  );
+  // Automatic sync revisits the last synced month (including a month boundary).
+  // A manual refresh always checks the full selected date range.
+  const month = new Date(Math.max(cutoff, lastSync - 86400) * 1000)
+    .toISOString()
+    .slice(0, 7)
+    .replace("-", "/");
+  const months = [
+    ...new Set(
+      archives
+        .map((a) => a.slice(-7))
+        .filter((m) => /^\d{4}\/\d\d$/.test(m) && m >= month),
+    ),
+  ]
+    .sort()
+    .reverse();
+  const byId = new Map(
+    existing.filter((g) => g.time >= cutoff).map((g) => [g.id, g]),
+  );
+  const worker = new Worker(new URL("./archive.worker.ts", import.meta.url), {
+    type: "module",
+  });
+  let skipped = 0,
+    last = 0;
+  try {
+    for (const [i, key] of months.entries()) {
+      const label =
+        "Importing " + key + " · " + (i + 1) + " of " + months.length;
+      progress([...byId.values()], label);
+      const { games } = await get<{
+        games: { end_time: number; url: string }[];
+      }>(prefix + key, signal);
+      const rows = games
+        .filter(
+          (g) =>
+            g.end_time >= cutoff &&
+            (!byId.has(g.url) || byId.get(g.url)?.issue),
+        )
+        .sort((a, b) => b.end_time - a.end_time);
+      if (!rows.length) continue;
+      signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+        worker.onerror = () =>
+          reject(Error("Game reader failed to start. Refresh and retry."));
+        worker.onmessage = ({ data }) => {
+          if (data.error) {
+            reject(Error(data.error));
+            return;
+          }
+          for (const game of data.batch) byId.set(game.id, game);
+          if (Date.now() - last > 400 || data.done) {
+            progress([...byId.values()], label);
+            last = Date.now();
+          }
+          if (data.done) {
+            skipped += data.skipped;
+            signal.removeEventListener("abort", abort);
+            resolve();
+          }
+        };
+        worker.postMessage({ user, rows, base: document.baseURI });
+      });
+    }
+  } finally {
+    worker.terminate();
+  }
+  if (skipped) throw Error("Skipped " + skipped + " incomplete records.");
+  return [...byId.values()];
+}

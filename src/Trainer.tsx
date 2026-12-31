@@ -15,7 +15,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { api, Line } from "./model";
+import { analyze, useEngine } from "./engine";
 import { usePieceSounds } from "./usePieceSounds";
 import { lessons } from "./lessons";
 import {
@@ -57,6 +57,7 @@ export default function Trainer({
   launch: (s: Session) => void;
   back: () => void;
 }) {
+  const { build } = useEngine();
   const { line, side, mode, start = 0 } = session,
     { moves } = line;
   const guide = lessons[line.id],
@@ -122,11 +123,8 @@ export default function Trainer({
       return () => clearTimeout(timer);
     }
     const request = new AbortController();
-    api<Line[]>(
-      "analyze",
-      { start: startFen, moves: moves.concat(extra) },
-      request.signal,
-    )
+    fail("");
+    analyze(startFen, moves.concat(extra), request.signal, 1)
       .then((rows) => {
         if (request.signal.aborted) return;
         const san = rows[0]?.san;
@@ -139,7 +137,7 @@ export default function Trainer({
         if (!request.signal.aborted) fail(e.message);
       });
     return () => request.abort();
-  }, [board, attempt, paused]);
+  }, [board, attempt, paused, build]);
   function move(from: string, to: string, piece?: string) {
     if (!myTurn) return false;
     const choices = board

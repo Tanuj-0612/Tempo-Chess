@@ -20,7 +20,9 @@ import { MoveBadge, grades, gradeColor } from "./MoveBadge";
 import { usePieceSounds } from "./usePieceSounds";
 import { Chess, Square } from "chess.js";
 import { Chessboard } from "react-chessboard";
-import { api, Game, Job, Line, Row, Color, query, clock } from "./model";
+import { Game, Line, Row, Color, clock } from "./model";
+import { analyze, useEngine, uci } from "./engine";
+import { useReview } from "./useReview";
 
 const bad = ["Miss", "Blunder", "Mistake", "Inaccuracy"];
 const format = (cp: number, mate?: number | null) =>
@@ -29,7 +31,7 @@ const format = (cp: number, mate?: number | null) =>
     : mate
       ? (mate > 0 ? "+" : "−") + "M" + Math.abs(mate)
       : (cp > 0 ? "+" : "") + (cp / 100).toFixed(2);
-const idle: Job = { status: "idle", done: 0, total: 0 };
+
 const power = (cp: number) => Math.tanh(cp / 500);
 function Graph({
   rows,
@@ -80,9 +82,6 @@ function positions(start: string, moves: string[]) {
   }
   return p;
 }
-function uci(s: string) {
-  return { from: s.slice(0, 2), to: s.slice(2, 4), promotion: s[4] };
-}
 function sanLine(start: string, moves: string[]) {
   const b = new Chess(start);
   return moves.map((s) => b.move(uci(s)).san);
@@ -108,27 +107,78 @@ export default function Studio({
   const [flip, rotate] = useState(g.color === "black"),
     [selected, select] = useState(""),
     [promotion, promote] = useState<string>();
-  const [lines, setLines] = useState<Line[]>([]),
+  const [evaluation, setEvaluation] = useState<{
+      fen: string;
+      lines: Line[];
+      engine: string;
+    }>(),
     [error, fail] = useState(""),
     [retry, tryMove] = useState(false),
     [hint, tell] = useState(""),
     [reveal, show] = useState(false);
-  const [job, setJob] = useState<Job>(idle),
-    [attempt, rerun] = useState(0),
-    [update, restart] = useState(0);
+  const { job, run, cancel } = useReview(user, g, mode);
+  const { build } = useEngine();
+  const [update, restart] = useState(0);
+  const [preview, previewMove] = useState(false);
+  const [preparing, prepare] = useState(false);
+  const showBest = () => {
+    select("");
+    promote(undefined);
+    tell("");
+    show(false);
+    tryMove(true);
+    prepare(true);
+  };
+  useEffect(() => {
+    if (!preparing) return;
+    const timer = setTimeout(() => {
+      prepare(false);
+      demonstrate();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [preparing]);
   const current = useRef<HTMLButtonElement>(null);
-  const q = query(user, g.id),
-    rows = job.result?.rows;
+  const rows = job.result?.rows;
   const target = ply ? rows?.[ply - 1] : undefined;
-  const base = retry ? ply - 1 : ply;
-  const variation = mode ? [] : branch.slice(0, index);
+  // A build change can replace the active review while a preview is in flight.
+  useEffect(() => {
+    if (!target && retry) {
+      prepare(false);
+      previewMove(false);
+      tryMove(false);
+      tell("");
+      show(false);
+    }
+  }, [target, retry]);
+  const base = retry && target ? ply - 1 : ply;
+  const exploring = mode && branch.length > 0;
+  const variation =
+    preview && target ? [target.best.san] : branch.slice(0, index);
+  useEffect(() => {
+    if (!preview) return;
+    const timer = setTimeout(() => {
+      previewMove(false);
+      tryMove(false);
+      show(true);
+      tell("");
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, [preview]);
+  const demonstrate = () => {
+    if (!target || preview) return;
+    select("");
+    promote(undefined);
+    show(true);
+    previewMove(true);
+    playSound(target.best.san);
+  };
   const fen = useMemo(
     () => positions(original[base], variation).at(-1)!,
-    [original, base, mode, index, branch],
+    [original, base, mode, index, branch, preview, target],
   );
   const board = useMemo(() => new Chess(fen), [fen]);
   const last = useMemo(() => {
-    if ((!base && !variation.length) || retry) return;
+    if ((!base && !variation.length) || (retry && !preview)) return;
     const m = variation.length ? variation.at(-1) : g.moves[base - 1];
     const b = new Chess(
       variation.length
@@ -141,7 +191,8 @@ export default function Studio({
   const number = (i: number) =>
     String(+g.start.split(" ")[5] + Math.floor((i + first) / 2)) +
     ((i + first) % 2 ? "..." : ".");
-  const busy = ["queued", "running"].includes(job.status);
+  const busy = job.status === "running" || job.status === "queued";
+  const canPlay = !preparing && !preview && (!mode || !!rows);
   const keys =
     rows?.flatMap((r, i) =>
       bad.includes(r.grade) || ["Great", "Brilliant"].includes(r.grade)
@@ -157,6 +208,8 @@ export default function Studio({
     setPly(destination);
     step(0);
     vary([]);
+    prepare(false);
+    previewMove(false);
     tryMove(false);
     show(false);
     select("");
@@ -166,11 +219,12 @@ export default function Studio({
   const navigateBranch = (n: number) => {
     if (n < 0 || n > branch.length || n === index) return;
     playSound(branch[n < index ? n : n - 1]);
+    promote(undefined);
     step(n);
     select("");
   };
   const moveBy = (d: number) => {
-    if (!mode && branch.length) {
+    if (branch.length) {
       navigateBranch(index + d);
       return;
     }
@@ -185,7 +239,7 @@ export default function Studio({
   };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (promotion) return;
+      if (promotion || e.target instanceof HTMLSelectElement) return;
       if (e.key === "ArrowLeft") moveBy(-1);
       if (e.key === "ArrowRight") moveBy(1);
     };
@@ -194,52 +248,23 @@ export default function Studio({
   });
   useEffect(() => {
     const el = current.current;
-    if (el && el.parentElement) {
-      const list = el.parentElement;
-      list.scrollTop = el.offsetTop - list.clientHeight / 2;
-    }
-  }, [ply, mode, job.status]);
+    const list = el?.closest(".moveList");
+    if (el && list) list.scrollTop = el.offsetTop - list.clientHeight / 2;
+  }, [ply, mode, job.status, index, branch]);
   useEffect(() => {
-    if (!g.id) return;
-    let alive = true,
-      timer: number;
-    const poll = async (first: boolean) => {
-      try {
-        const j = await api<Job>("review?" + q, first && mode ? {} : undefined);
-        if (!alive) return;
-        setJob((prev) =>
-          prev.status === "cancelled" &&
-          ["queued", "running"].includes(j.status)
-            ? prev
-            : j,
-        );
-        if (["queued", "running"].includes(j.status))
-          timer = window.setTimeout(() => poll(false), 400);
-      } catch (e) {
-        if (alive && mode)
-          setJob({ ...idle, status: "failed", error: (e as Error).message });
-      }
-    };
-    poll(true);
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [mode, q, attempt]);
-  useEffect(() => {
-    if (mode) return;
+    if (mode && !exploring) return;
     let alive = true;
     const control = new AbortController();
-    setLines([]);
+    setEvaluation(undefined);
     fail("");
     const id = setTimeout(async () => {
       try {
-        const data = await api<Line[]>(
-          "analyze",
-          { start: g.start, moves: [...g.moves.slice(0, ply), ...variation] },
+        const data = await analyze(
+          g.start,
+          [...g.moves.slice(0, ply), ...variation],
           control.signal,
         );
-        if (alive) setLines(data);
+        if (alive) setEvaluation({ fen, lines: data, engine: build });
       } catch (e) {
         if (alive) fail((e as Error).message);
       }
@@ -249,9 +274,9 @@ export default function Studio({
       control.abort();
       clearTimeout(id);
     };
-  }, [mode, fen, update, ply, index, branch]);
+  }, [mode, fen, update, ply, index, branch, build]);
   const play = (from: string, to: string, piece?: string) => {
-    if (mode && !retry) return false;
+    if (!canPlay) return false;
     try {
       const legal = board
         .moves({ square: from as Square, verbose: true })
@@ -265,15 +290,14 @@ export default function Studio({
       select("");
       promote(undefined);
       if (retry && target) {
-        playSound(m.san);
         const correct = target.best.uci === from + to + (piece || "");
         tell(
           correct
             ? "Correct! " + m.san + " is the engine’s choice."
             : m.san + " is legal. Try to find Stockfish’s first choice.",
         );
-        show(correct);
-        return false;
+        if (correct) demonstrate();
+        return correct;
       }
       if (!index && m.san === g.moves[ply]) go(ply + 1);
       else {
@@ -287,7 +311,7 @@ export default function Studio({
     }
   };
   const click = (square: string) => {
-    if (mode && !retry) return;
+    if (!canPlay) return;
     if (selected && play(selected, square)) return;
     select(
       selected !== square && board.get(square as Square)?.color === board.turn()
@@ -297,7 +321,11 @@ export default function Studio({
   };
   const styles: Record<string, React.CSSProperties> = {};
   // A review belongs to the recorded move, never to a hypothetical line.
-  const grade = last && !variation.length && !retry ? target?.grade : undefined;
+  const grade = preview
+    ? "Best"
+    : last && !variation.length && !retry
+      ? target?.grade
+      : undefined;
   if (last) {
     const color = grade ? gradeColor(grade) : "#ffdd52";
     styles[last.from] = { background: color + "70" };
@@ -310,17 +338,26 @@ export default function Studio({
         background: "radial-gradient(circle,#30285866 20%,transparent 23%)",
       };
   }
-  const best = mode ? (retry && reveal ? target?.best : undefined) : lines[0];
-  const score = mode
-    ? retry
-      ? target?.before
-      : (target?.after ?? rows?.[0].before)
-    : lines[0]?.cp;
-  const mate = mode
-    ? retry
+  const lines =
+    evaluation?.fen === fen && evaluation.engine === build
+      ? evaluation.lines
+      : [];
+  const live = !mode || exploring;
+  const best = live ? lines[0] : undefined;
+  const score = live
+    ? best?.cp
+    : preview
+      ? target?.best.cp
+      : retry
+        ? target?.before
+        : (target?.after ?? rows?.[0].before);
+  const mate = live
+    ? best?.mate
+    : preview
       ? target?.best.mate
-      : target?.mate
-    : lines[0]?.mate;
+      : retry
+        ? undefined
+        : target?.mate;
   const player = (c: Color) => (
     <div className="row boardPlayer">
       <i className={c} />
@@ -330,34 +367,114 @@ export default function Studio({
     </div>
   );
   const firstMove = () => {
-    if (branch.length && !mode) {
+    if (branch.length) {
       navigateBranch(0);
     } else go(0);
   };
   const finalMove = () => {
-    if (branch.length && !mode) {
+    if (branch.length) {
       navigateBranch(branch.length);
     } else go(g.moves.length);
   };
   const list = (
-    <div className="moveList">
-      {g.moves.length ? (
-        g.moves.map((san, i) => (
-          <button
-            key={i}
-            ref={i === ply - 1 ? current : null}
-            className={ply === i + 1 ? "here" : ""}
-            onClick={() => go(i + 1)}
-          >
-            {(i + first) % 2 === 0 || !i ? <small>{number(i)}</small> : null}
-            {san}
-            {rows?.[i] && <MoveBadge grade={rows[i].grade} />}
-          </button>
-        ))
-      ) : (
-        <span>Play a move on the board to start exploring.</span>
+    <div className="moveList gameMoves">
+      {Array.from(
+        { length: Math.ceil((g.moves.length + first) / 2) },
+        (_, n) => {
+          const w = 2 * n - first;
+          const anchor = Math.min(ply, g.moves.length - 1);
+          const inline = exploring && (anchor === w || anchor === w + 1);
+          return (
+            <div key={n}>
+              <div className="gameRow">
+                <small>{number(w)}</small>
+                {[w, w + 1].map((i) =>
+                  i < 0 || !g.moves[i] ? (
+                    <span key={i} />
+                  ) : (
+                    <button
+                      key={i}
+                      ref={
+                        ply === i + 1 && (!exploring || !index) ? current : null
+                      }
+                      className={
+                        ply === i + 1 && (!exploring || !index) ? "here" : ""
+                      }
+                      onClick={() => go(i + 1)}
+                    >
+                      {g.moves[i]}
+                      {rows?.[i] && <MoveBadge grade={rows[i].grade} />}
+                    </button>
+                  ),
+                )}
+              </div>
+              {inline && (
+                <div className="inlineLine" aria-label="Temporary variation">
+                  {branch.map((san, i) => (
+                    <button
+                      key={i}
+                      ref={index === i + 1 ? current : null}
+                      className={index === i + 1 ? "here" : ""}
+                      onClick={() => navigateBranch(i + 1)}
+                    >
+                      {(!i || (ply + first + i) % 2 === 0) && (
+                        <small>{number(ply + i)}</small>
+                      )}
+                      {san}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        },
       )}
     </div>
+  );
+  const settings = (
+    <div className="reviewOptions">
+      <div className="reviewModes">
+        {(["Quick", "Deep"] as const).map((q) => (
+          <button
+            key={q}
+            aria-label={q + " review"}
+            aria-pressed={job.quality === q}
+            onClick={() => {
+              if (job.quality !== q) {
+                go(ply);
+                run(q);
+              }
+            }}
+          >
+            {q}
+          </button>
+        ))}
+      </div>
+      <small>
+        {job.result?.build ?? build} ·{" "}
+        {busy || !job.result ? job.quality : job.result.quality} ·{" "}
+        {((busy ? job.elapsed : (job.result?.elapsed ?? 0)) / 1000).toFixed(1)}s
+      </small>
+    </div>
+  );
+  const progress = (
+    <>
+      <progress max={g.moves.length} value={job.done} />
+      <p>
+        {job.done} of {g.moves.length} moves analyzed
+      </p>
+      <button className="outline" onClick={cancel}>
+        Cancel review
+      </button>
+    </>
+  );
+  const retryReview = (
+    <>
+      <p>{job.error || "Review cancelled."}</p>
+      <button className="soft" onClick={() => run(job.quality)}>
+        Retry review
+      </button>
+    </>
   );
   return (
     <div className="studio">
@@ -382,12 +499,16 @@ export default function Studio({
             </div>
             <div className="board">
               <Chessboard
+                key={retry ? "retry" : "game"}
                 options={{
                   id: "study",
                   position: fen,
                   boardOrientation: flip ? "black" : "white",
-                  showAnimations: false,
-                  allowDragging: !mode || retry,
+                  showAnimations: preview,
+                  animationDurationInMs: 280,
+                  allowDragging: canPlay,
+                  canDragPiece: ({ piece }) =>
+                    piece.pieceType[0] === board.turn(),
                   allowDrawingArrows: false,
                   lightSquareStyle: { backgroundColor: "#e5e6e6" },
                   darkSquareStyle: { backgroundColor: "#8586ac" },
@@ -491,6 +612,13 @@ export default function Studio({
             </button>
           </div>
           <div className="studyInner">
+            {mode && settings}
+            {mode && job.result && job.status !== "complete" && (
+              <div className="secondaryReview">
+                <b>Showing {job.result.quality} review</b>
+                {busy ? progress : retryReview}
+              </div>
+            )}
             {mode ? (
               job.result && rows ? (
                 <>
@@ -509,7 +637,25 @@ export default function Studio({
                     ))}
                   </div>
                   <Graph rows={rows} ply={ply} go={go} />
-                  {!target ? (
+                  {exploring ? (
+                    <div className="exploreStatus">
+                      <div className="row spread">
+                        <h2>Variation</h2>
+                        <span>{best ? format(best.cp, best.mate) : ""}</span>
+                      </div>
+                      <p>
+                        {error ||
+                          (!best
+                            ? "Evaluating variation…"
+                            : best.text ||
+                              (board.isCheckmate() ? "Checkmate" : "Draw"))}
+                      </p>
+                      <button className="primary wide" onClick={() => go(ply)}>
+                        <Undo2 />
+                        Resume
+                      </button>
+                    </div>
+                  ) : !target ? (
                     <>
                       <div className="row spread">
                         <h2>Game summary</h2>
@@ -549,28 +695,44 @@ export default function Studio({
                     <>
                       <div className="row spread">
                         <h2>
-                          {number(ply - 1)} {retry ? "Your move" : target.san}
+                          {number(ply - 1)}{" "}
+                          {preview
+                            ? target.best.san
+                            : retry
+                              ? "Your move"
+                              : target.san}
                         </h2>
                         <span className="row">
-                          <MoveBadge grade={target.grade} />
-                          {target.grade}
+                          <MoveBadge grade={preview ? "Best" : target.grade} />
+                          {preview ? "Best" : target.grade}
                         </span>
                       </div>
                       {retry ? (
                         <>
                           <p>
                             {hint ||
+                              (preview
+                                ? "Stockfish’s recommendation. Returning to the game…"
+                                : "") ||
                               "Try the move again on the board. Find the top engine choice for " +
                                 target.color +
                                 "."}
                           </p>
                           {reveal && (
-                            <p>
-                              Best move · {target.best.san} — {target.best.text}
-                            </p>
+                            <>
+                              <p>{target.explanation}</p>
+                              <p>Best line · {target.best.text}</p>
+                            </>
                           )}
                           <div className="row buttons">
-                            <button className="soft" onClick={() => show(true)}>
+                            <button
+                              className="soft"
+                              disabled={preview || preparing}
+                              onClick={() => {
+                                tell("");
+                                demonstrate();
+                              }}
+                            >
                               <Eye />
                               Reveal
                             </button>
@@ -590,18 +752,7 @@ export default function Studio({
                           </p>
                           {target.best.san !== target.san &&
                             (!bad.includes(target.grade) || reveal) && (
-                              <button
-                                className="line"
-                                onClick={() => {
-                                  switchMode(false);
-                                  playSound(target.best.san);
-                                  setPly(ply - 1);
-                                  vary(
-                                    sanLine(original[ply - 1], target.best.pv),
-                                  );
-                                  step(1);
-                                }}
-                              >
+                              <button className="line" onClick={showBest}>
                                 <b>Best</b>
                                 {target.best.text}
                                 <ArrowUpRight />
@@ -616,11 +767,18 @@ export default function Studio({
                                 Explain
                               </button>
                             )}
+                            {bad.includes(target.grade) && !reveal && (
+                              <button className="soft" onClick={showBest}>
+                                <Eye />
+                                Reveal
+                              </button>
+                            )}
                             {bad.includes(target.grade) && (
                               <button
                                 className="outline"
                                 onClick={() => {
                                   tryMove(true);
+                                  show(false);
                                   select("");
                                 }}
                               >
@@ -654,49 +812,17 @@ export default function Studio({
                           ? "Waiting for Stockfish"
                           : "Reviewing your game"}
                       </h2>
-                      <progress max={job.total || 1} value={job.done} />
-                      <p>
-                        {job.done} of {g.moves.length} moves analyzed
-                      </p>
-                      <button
-                        className="outline"
-                        onClick={async () => {
-                          try {
-                            setJob(
-                              await api<Job>(
-                                "review?" + q + "&cancel=true",
-                                {},
-                              ),
-                            );
-                          } catch {
-                            fail("Unable to cancel. Please retry.");
-                          }
-                        }}
-                      >
-                        Cancel review
-                      </button>
-                      {error}
+                      {progress}
                     </>
                   ) : (
-                    <>
-                      <p>{job.error || "Review cancelled."}</p>
-                      <button
-                        className="primary"
-                        onClick={() => {
-                          setJob(idle);
-                          rerun(attempt + 1);
-                        }}
-                      >
-                        Retry review
-                      </button>
-                    </>
+                    retryReview
                   )}
                 </div>
               )
             ) : (
               <>
                 <div className="row spread">
-                  <h2>Stockfish 19</h2>
+                  <h2>Stockfish 19 · {build}</h2>
                   <small>
                     {lines[0]?.depth ? "Depth " + lines[0].depth : ""}
                   </small>
