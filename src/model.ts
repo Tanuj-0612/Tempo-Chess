@@ -18,7 +18,9 @@ export type Game = {
   reason: string;
   speed: string;
   clock: string;
-  rated: boolean;
+  rated: boolean | null;
+  pending?: boolean;
+  archiveUrl?: string;
   start: string;
   moves: string[];
   final: string;

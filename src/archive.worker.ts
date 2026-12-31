@@ -2,18 +2,7 @@ import { Chess } from "chess.js";
 import { describe, loadCatalog, setAssetBase } from "./catalog";
 import type { Game } from "./model";
 
-type Player = { username: string; rating: number; result: string };
-type RecordGame = {
-  white: Player;
-  black: Player;
-  url: string;
-  pgn: string;
-  rules: string;
-  end_time: number;
-  time_class: string;
-  time_control: string;
-  rated: boolean;
-};
+import type { RecordGame } from "./hybrid";
 const reasons: Record<string, string> = {
   checkmated: "Checkmate",
   timeout: "Timeout",
@@ -36,7 +25,9 @@ function parse(raw: RecordGame, user: string): Game {
     us.result === "win" ? "Win" : them.result === "win" ? "Loss" : "Draw";
   const reason = result === "Win" ? them.result : us.result;
   const game: Game = {
-    id: raw.url,
+    id: raw.localId ?? raw.url,
+    archiveUrl: raw.localId ? raw.url : undefined,
+    pending: raw.pending,
     time: raw.end_time,
     white: raw.white.username,
     black: raw.black.username,
@@ -78,7 +69,8 @@ self.onmessage = async ({
       batch: Game[] = [];
     for (const row of data.rows) {
       try {
-        batch.push(parse(row, data.user));
+        const game = parse(row, data.user);
+        if (!game.issue || !row.pending) batch.push(game);
       } catch {
         skipped++;
       }

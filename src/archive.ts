@@ -1,4 +1,10 @@
 import type { Game } from "./model";
+import {
+  archiveMonth,
+  mergeMonth,
+  pgnRecords,
+  type RecordGame,
+} from "./hybrid";
 
 export async function getArchive<T>(
   path: string,
@@ -81,42 +87,58 @@ export async function download(
   );
   // Automatic sync revisits the last synced month (including a month boundary).
   // A manual refresh always checks the full selected date range.
-  const month = new Date(Math.max(cutoff, lastSync - 86400) * 1000)
-    .toISOString()
-    .slice(0, 7)
-    .replace("-", "/");
-  const months = [
-    ...new Set(
-      archives
-        .map((a) => a.slice(-7))
-        .filter((m) => /^\d{4}\/\d\d$/.test(m) && m >= month),
-    ),
-  ]
-    .sort()
-    .reverse();
-  const byId = new Map(
-    existing.filter((g) => g.time >= cutoff).map((g) => [g.id, g]),
-  );
+  const month = archiveMonth(Math.max(cutoff, lastSync - 86400));
+  const current = archiveMonth(Date.now() / 1000);
+  const listed = new Set(archives.map((a) => a.slice(-7)));
+  // The index can lag the first game of a new month. Revisit pending
+  // games across month boundaries until JSON supplies the final metadata.
+  const months = new Set([...listed].filter((m) => m >= month));
+  months.add(current);
+  const byId = new Map<string, Game>();
+  const byMonth = new Map<string, Game[]>();
+  for (const game of existing) {
+    if (game.time < cutoff) continue;
+    byId.set(game.id, game);
+    const key = archiveMonth(game.time);
+    if (game.pending && listed.has(key)) months.add(key);
+    const group = byMonth.get(key) ?? [];
+    group.push(game);
+    byMonth.set(key, group);
+  }
   const worker = new Worker(new URL("./archive.worker.ts", import.meta.url), {
     type: "module",
   });
   let skipped = 0,
     last = 0;
   try {
-    for (const [i, key] of months.entries()) {
-      const label =
-        "Importing " + key + " · " + (i + 1) + " of " + months.length;
+    for (const [i, key] of [...months].sort().reverse().entries()) {
+      const label = "Importing " + key + " · " + (i + 1) + " of " + months.size;
       progress([...byId.values()], label);
-      const { games } = await getArchive<{
-        games: { end_time: number; url: string }[];
-      }>(prefix + key, signal);
-      const rows = games
-        .filter(
-          (g) =>
-            g.end_time >= cutoff &&
-            (!byId.has(g.url) || byId.get(g.url)?.issue),
-        )
-        .sort((a, b) => b.end_time - a.end_time);
+      const { games } = listed.has(key)
+        ? await getArchive<{ games: RecordGame[] }>(prefix + key, signal)
+        : { games: [] };
+      let pgn = "";
+      if (key === current) {
+        try {
+          const response = await fetch(
+            "https://api.chess.com/pub/player/" + prefix + key + "/pgn",
+            {
+              cache: "no-store",
+              signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+            },
+          );
+          if (response.ok) pgn = await response.text();
+        } catch {
+          // Optional feed. Keep JSON games available during an outage.
+          signal.throwIfAborted();
+        }
+      }
+      const rows = mergeMonth(
+        byMonth.get(key) ?? [],
+        games,
+        pgnRecords(pgn, user, cutoff),
+        cutoff,
+      );
       if (!rows.length) continue;
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
@@ -129,7 +151,11 @@ export async function download(
             reject(Error(data.error));
             return;
           }
-          for (const game of data.batch) byId.set(game.id, game);
+          for (const game of data.batch) {
+            // Do not overwrite playable PGN moves with an incomplete JSON record.
+            if (game.issue && byId.get(game.id)?.pending) continue;
+            byId.set(game.id, game);
+          }
           if (Date.now() - last > 400 || data.done) {
             progress([...byId.values()], label);
             last = Date.now();

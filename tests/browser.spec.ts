@@ -448,6 +448,8 @@ test("import retries empty and truncated responses without losing games", async 
         return route.fulfill({ status: 200, body: '{"games":[' });
       return route.fulfill({ json: { games: [] } });
     }
+    if (route.request().url().endsWith("/pgn"))
+      return route.fulfill({ status: 404 });
     if (++index === 1) return route.fulfill({ status: 204 });
     return route.fulfill({ json: { archives: [month] } });
   });
@@ -541,4 +543,87 @@ test("review shows every classification in order with counts for each side", asy
   await expect(moves.nth(played.indexOf(played[2]))).toHaveClass("here");
   await button(p, "First move").click();
   await expect(rows.last()).toBeVisible();
+});
+
+test("PGN games survive repeated refresh, JSON reconciliation and reload with their review", async ({
+  page: p,
+}) => {
+  const prefix = "https://api.chess.com/pub/player/tempo/games/";
+  const now = new Date().toISOString(),
+    month = prefix + now.slice(0, 7).replace("-", "/");
+  const uuid = "cbf7f026-0521-11f2-ba94-bc037701000f";
+  const pgn = `[Event "Live Chess"]
+[White "Tempo"]
+[Black "Visitor"]
+[WhiteElo "650"]
+[BlackElo "700"]
+[EndDate "${now.slice(0, 10).replaceAll("-", ".")}"]
+[EndTime "${now.slice(11, 19)}"]
+[TimeControl "600"]
+[Result "0-1"]
+[Link "https://www.chess.com/game/live/${uuid}"]
+
+1. f3 e5 2. g4 Qh4# 0-1`;
+  const record = {
+    url: "https://www.chess.com/game/live/1234",
+    uuid,
+    pgn,
+    end_time: Math.floor(Date.parse(now) / 1000),
+    rules: "chess",
+    time_class: "rapid",
+    time_control: "600",
+    rated: true,
+    white: { username: "Tempo", rating: 650, result: "checkmated" },
+    black: { username: "Visitor", rating: 700, result: "win" },
+  };
+  let state = 0;
+  await p.route(prefix + "**", (r) => {
+    const url = r.request().url();
+    if (url.endsWith("/pgn"))
+      return state === 3
+        ? r.fulfill({ status: 503 })
+        : r.fulfill({ body: pgn + "\n\n" + pgn });
+    if (url === month)
+      return r.fulfill({ json: { games: state >= 2 ? [record, record] : [] } });
+    return r.fulfill({ json: { archives: state ? [month] : [] } });
+  });
+  await p.goto("/");
+  await p.getByLabel("Stockfish engine").selectOption("Lite");
+  await button(p, "Import games").click();
+  await p.getByLabel("Chess.com username").fill("tempo");
+  await p.locator("dialog .primary").click();
+  await expect(p.locator(".card")).toHaveCount(1);
+  await expect(p.locator(".card")).toContainText("Visitor");
+  await p.locator(".card .soft").click();
+  await p.getByText("Game summary").waitFor();
+  await p.locator(".studyTitle button").click();
+  const snapshot = async () => {
+    const raw = await p.evaluate(() =>
+      sessionStorage.getItem("tempo.session.v2")!,
+    );
+    return JSON.parse(strFromU8(gunzipSync(strToU8(raw, true))));
+  };
+  const initial = await snapshot();
+  expect(initial.games[0].pending).toBe(true);
+  expect(initial.reviews).toHaveLength(1);
+  for (state = 1; state <= 3; state++) {
+    await button(p, "Refresh").click();
+    await expect(button(p, "Refresh")).toBeEnabled();
+    await expect(p.locator(".notice")).toBeHidden();
+    await expect(p.locator(".card")).toHaveCount(1);
+    await expect(p.getByText("View review")).toBeVisible();
+    const saved = await snapshot();
+    expect(saved.games).toHaveLength(1);
+    expect(saved.games[0].id).toBe(initial.games[0].id);
+    expect(saved.reviews).toEqual(initial.reviews);
+    if (state >= 2)
+      expect(saved.games[0]).toMatchObject({
+        archiveUrl: record.url,
+        reason: "Checkmate",
+        rated: true,
+      });
+  }
+  await p.reload();
+  await expect(p.locator(".card")).toHaveCount(1);
+  await expect(p.getByText("View review")).toBeVisible();
 });
