@@ -907,7 +907,7 @@ aside {
 .moveList .here,
 .moveList button:hover,
 .line:hover,
-.grades button:hover {
+.gradeRow:hover:not(:disabled) {
   background: #39304f;
 }
 .moveList span,
@@ -981,19 +981,64 @@ aside {
   height: 78px;
 }
 .grades {
-  padding: 8px 0 16px;
+  padding: 8px 0;
 }
-.grades button {
-  width: 100%;
+.gradeColumns,
+.gradeRow {
   display: grid;
-  grid-template-columns: 1fr 1.2fr 1fr;
-  padding: 5px;
-  border-radius: 5px;
-}
-.grades span {
-  display: flex;
-  gap: 8px;
+  width: 100%;
+  grid-template-columns: minmax(100px, 1fr) 20% 12% 20%;
+  padding: 0 5px;
+  gap: 0;
+  text-align: center;
   align-items: center;
+}
+.gradeColumns {
+  font-size: 12px;
+  color: var(--dim);
+  margin-bottom: 3px;
+}
+.gradeColumns span:first-child {
+  grid-column: 2;
+}
+.gradeColumns span:last-child {
+  grid-column: 4;
+}
+.gradeRow {
+  min-height: 36px;
+  border-radius: 6px;
+}
+.gradeRow:disabled {
+  opacity: 1;
+}
+.gradeRow span {
+  text-align: left;
+  color: #f4f4fa;
+  font-size: 14px;
+  font-weight: 650;
+}
+.gradeRow b {
+  font-size: 17px;
+  font-weight: 800;
+}
+.gradeRow .moveBadge {
+  width: 23px;
+  height: 23px;
+  justify-self: center;
+}
+.gradeToggle {
+  width: 100%;
+  min-height: 30px;
+  color: var(--dim);
+}
+.gradeToggle[aria-expanded="false"] svg {
+  transform: rotate(180deg);
+}
+@media (pointer: coarse) {
+  .gradeRow,
+  .gradeToggle {
+    min-height: 42px;
+  }
 }
 progress {
   accent-color: var(--accent);
@@ -1502,4 +1547,10 @@ progress {
 }
 .engineLinks a:hover {
   color: white;
+}
+.gradeConfidence {
+  display: block;
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--dim);
 }

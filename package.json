@@ -8,6 +8,8 @@
     "dev": "node scripts/assets.mjs && vite",
     "test:ui": "playwright test",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "calibrate": "node scripts/assets.mjs && node --experimental-strip-types scripts/measure-accuracy.mjs",
+    "calibrate:report": "node --experimental-strip-types scripts/calibrate.mjs",
     "benchmark": "node scripts/benchmark.mjs",
     "test:reference": ".venv/bin/python -m unittest -v"
   },

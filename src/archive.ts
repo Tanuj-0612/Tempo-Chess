@@ -1,23 +1,63 @@
 import type { Game } from "./model";
 
-async function get<T>(path: string, signal: AbortSignal): Promise<T> {
+export async function getArchive<T>(
+  path: string,
+  signal: AbortSignal,
+): Promise<T> {
+  const index = path.endsWith("/archives");
+  let incomplete = false;
   for (const delay of [0, 1000, 3000]) {
     if (delay) await new Promise((r) => setTimeout(r, delay));
     signal.throwIfAborted();
     let response: Response;
     try {
       response = await fetch("https://api.chess.com/pub/player/" + path, {
+        cache: delay ? "reload" : "no-cache",
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
       });
+      if (response.ok) {
+        // Reading the body can fail even after the server sent a 200 status.
+        incomplete = true;
+        const data = await response.json();
+        if (
+          index
+            ? Array.isArray(data?.archives) &&
+              data.archives.every(
+                (url: unknown) =>
+                  typeof url === "string" && /\/\d{4}\/\d{2}$/.test(url),
+              )
+            : Array.isArray(data?.games) &&
+              data.games.every(
+                (g: { end_time: number; url: string }) =>
+                  typeof g?.url === "string" && Number.isFinite(g.end_time),
+              )
+        ) {
+          return data;
+        }
+        continue;
+      }
     } catch {
+      signal.throwIfAborted();
       continue;
     }
-    if (response.ok) return response.json();
     if (response.status === 404)
       throw Error("No archive found. Check the Chess.com username.");
     if (response.status === 429)
       throw Error("Chess.com is busy. Wait a minute and refresh.");
-    if (response.status === 403) break;
+    if (response.status === 403) {
+      incomplete = false;
+      break;
+    }
+  }
+  if (incomplete) {
+    const label = index
+      ? "the list of game archives"
+      : "games for " + path.slice(-7);
+    throw Error(
+      "Chess.com returned incomplete data for " +
+        label +
+        ". Please retry in a moment.",
+    );
   }
   throw Error(
     "Chess.com did not allow the request or is unreachable. Check your connection and retry.",
@@ -35,7 +75,7 @@ export async function download(
     throw Error("Enter a Chess.com username.");
   const cutoff = days ? Date.now() / 1000 - days * 86400 : 0;
   const prefix = user + "/games/";
-  const { archives } = await get<{ archives: string[] }>(
+  const { archives } = await getArchive<{ archives: string[] }>(
     prefix + "archives",
     signal,
   );
@@ -67,7 +107,7 @@ export async function download(
       const label =
         "Importing " + key + " · " + (i + 1) + " of " + months.length;
       progress([...byId.values()], label);
-      const { games } = await get<{
+      const { games } = await getArchive<{
         games: { end_time: number; url: string }[];
       }>(prefix + key, signal);
       const rows = games

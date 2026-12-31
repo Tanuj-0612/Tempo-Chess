@@ -7,3 +7,5 @@ test-results/
 .ruff_cache/
 .sound-source/
 /public/generated/
+
+/.calibration/

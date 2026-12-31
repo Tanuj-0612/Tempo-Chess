@@ -63,6 +63,8 @@ export type Row = {
   mate: number | null;
   loss: number;
   explanation: string;
+  confidence?: "High" | "Moderate" | "Limited";
+  replyDepth: number;
 };
 export const sample = "@sample";
 export const clock = (s: string) => {

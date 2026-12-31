@@ -1,5 +1,6 @@
 import { gzipSync, gunzipSync, strFromU8, strToU8 } from "fflate";
 import type { Game, Library, Score, Row, Drill } from "./model";
+import { scoreGame } from "./accuracy";
 import type { Build } from "./engine";
 
 export type Quality = "Quick" | "Deep";
@@ -48,6 +49,17 @@ function restore(): Snapshot | undefined {
     ) as Snapshot;
     if (!Array.isArray(snapshot.games) || !Array.isArray(snapshot.reviews))
       throw Error();
+    // Recompute accuracy from saved engine lines on reload. This upgrades
+    // older reviews without invalidating move labels or starting Stockfish.
+    if (snapshot.reviews.length) {
+      const games = new Map(
+        snapshot.games.map((g) => [gameKey(snapshot.user, g), g]),
+      );
+      for (const [key, result] of snapshot.reviews) {
+        const game = games.get(JSON.parse(key)[0]);
+        if (game) result.accuracy = scoreGame(result.rows, game);
+      }
+    }
     if (snapshot.partial) warn(partial);
     return snapshot;
   } catch {
@@ -68,7 +80,15 @@ export const restored: Library | undefined = saved && {
 let library = restored;
 const reviews = new Map<string, Result>(saved?.reviews);
 export function gameKey(user: string, g: Game) {
-  return JSON.stringify([user, g.id, g.start, g.moves]);
+  return JSON.stringify([
+    "grading-v4",
+    user,
+    g.id,
+    g.start,
+    g.moves,
+    g.wr,
+    g.br,
+  ]);
 }
 export const reviewKey = (
   user: string,

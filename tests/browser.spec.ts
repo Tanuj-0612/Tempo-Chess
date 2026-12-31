@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { Chess } from "chess.js";
+import { gzipSync, gunzipSync, strFromU8, strToU8 } from "fflate";
 import { test, expect, Page } from "@playwright/test";
 const button = (p: Page, name: string) =>
   p.getByRole("button", { name, exact: true });
@@ -8,7 +11,11 @@ const click = async (p: Page, move: string) => {
 };
 const moves =
   "1. d4 d5 2. Nf3 Nf6 3. Ne5 g6 4. Bg5 Bg7 5. e3 O-O 6. Nc3 e6 7. Qf3 Qe8 8. Bxf6 Bxf6 9. Bd3 Nd7 10. Nxd7 Bxd7 *";
-async function imported(p: Page, pgn = moves) {
+async function imported(
+  p: Page,
+  pgn = moves,
+  regression?: { wr: number; br: number; whiteWins: boolean },
+) {
   const prefix = "https://api.chess.com/pub/player/tempo/games/";
   const month = prefix + new Date().toISOString().slice(0, 7).replace("-", "/");
   const fixture = {
@@ -18,8 +25,16 @@ async function imported(p: Page, pgn = moves) {
     time_control: "600",
     rated: true,
     rules: "chess",
-    white: { username: "Guest", rating: 650, result: "resigned" },
-    black: { username: "Tempo", rating: 651, result: "win" },
+    white: {
+      username: "Guest",
+      rating: regression?.wr ?? 650,
+      result: regression?.whiteWins ? "win" : "resigned",
+    },
+    black: {
+      username: "Tempo",
+      rating: regression?.br ?? 651,
+      result: regression?.whiteWins ? "resigned" : "win",
+    },
     end_time: Math.floor(Date.now() / 1000),
   };
   await p.route(prefix + "**", (r) =>
@@ -31,7 +46,9 @@ async function imported(p: Page, pgn = moves) {
     }),
   );
   await p.goto("/Tempo-Chess/");
-  await p.getByLabel("Stockfish engine").selectOption("Lite");
+  await p
+    .getByLabel("Stockfish engine")
+    .selectOption(regression && process.env.FULL ? "Full" : "Lite");
   await button(p, "Import games").click();
   await p.getByLabel("Chess.com username").fill("tempo");
   await p.locator("dialog .primary").click();
@@ -159,6 +176,19 @@ test("Deep cancellation preserves Quick and completed reviews survive reload", a
   await expect(p.getByText("Showing Quick review")).toBeVisible();
   await button(p, "Retry review").click();
   await expect(p.locator(".secondaryReview")).toBeHidden({ timeout: 15000 });
+  const scores = await p.locator(".scorecards strong").allTextContents();
+  expect(scores).toHaveLength(2);
+  const raw = await p.evaluate(() =>
+    sessionStorage.getItem("tempo.session.v2")!,
+  );
+  const saved = JSON.parse(strFromU8(gunzipSync(strToU8(raw, true))));
+  expect(saved.reviews).toHaveLength(2);
+  for (const [, result] of saved.reviews)
+    result.accuracy = { white: -1, black: -1 };
+  await p.evaluate(
+    (value) => sessionStorage.setItem("tempo.session.v2", value),
+    strFromU8(gzipSync(strToU8(JSON.stringify(saved))), true),
+  );
   let newCalls = 0;
   p.on("request", (r) => {
     if (/stockfish-19|api.chess.com/.test(r.url())) newCalls++;
@@ -169,6 +199,7 @@ test("Deep cancellation preserves Quick and completed reviews survive reload", a
   await button(p, "Deep review").click();
   await expect(p.locator(".reviewOptions")).toContainText("Deep");
   await expect(p.locator(".secondaryReview")).toBeHidden();
+  await expect(p.locator(".scorecards strong")).toHaveText(scores);
   expect(newCalls).toBe(0);
 });
 test("opening drills never load an engine and Full has a Lite fallback", async ({
@@ -316,4 +347,198 @@ test.describe("touch review", () => {
       );
     });
   }
+});
+
+for (const game of [
+  { id: "191378878720", wr: 403, br: 428, whiteWins: false },
+  { id: "191379266546", wr: 652, br: 644, whiteWins: true },
+]) {
+  test(game.id + " matches the reported move labels", async ({ page: p }) => {
+    test.setTimeout(360000);
+    const board = new Chess();
+    for (const san of readFileSync("tests/game-" + game.id + ".txt", "utf8")
+      .trim()
+      .split(" "))
+      board.move(san);
+    expect(board.isCheckmate()).toBe(true);
+    await imported(p, board.pgn(), game);
+    for (const mode of ["Quick", ...(process.env.DEEP ? ["Deep"] : [])]) {
+      if (mode === "Deep") {
+        await button(p, "Deep review").click();
+        await p
+          .locator(".secondaryReview")
+          .waitFor({ state: "hidden", timeout: 200000 });
+      }
+      const raw = await p.evaluate(() =>
+        sessionStorage.getItem("tempo.session.v2"),
+      );
+      const { rows, accuracy, elapsed, quality, build } = JSON.parse(
+        strFromU8(gunzipSync(strToU8(raw!, true))),
+      ).reviews.at(-1)[1];
+      expect(quality).toBe(mode);
+      expect(build).toBe(process.env.FULL ? "Full" : "Lite");
+      console.log(
+        game.id,
+        quality,
+        build,
+        accuracy,
+        Math.round(elapsed / 1000) + "s",
+      );
+      for (let n = 1; n < rows.length; n++)
+        expect(rows[n].before).toBe(rows[n - 1].after);
+      if (game.id === "191379266546") {
+        expect(rows).toHaveLength(99);
+        for (const [ply, san] of [
+          [26, "Bd3"],
+          [29, "Ne5"],
+          [39, "f5"],
+        ] as const) {
+          const row = rows[ply];
+          console.log(
+            row.san,
+            row.grade,
+            row.before,
+            row.after,
+            row.confidence,
+            row.explanation,
+          );
+          expect(row.san).toBe(san);
+          expect.soft(row.grade).toBe("Mistake");
+          expect.soft(row.confidence).toBeTruthy();
+        }
+        expect(rows[39].after).toBeGreaterThan(200);
+        expect(rows[29].explanation).toContain("Bd3");
+        await p.locator(".gameRow button").nth(39).click();
+        await button(p, "Explain").click();
+        await expect(p.locator(".gradeConfidence")).toContainText("confidence");
+        await expect(p.locator(".onBoard")).toHaveAttribute(
+          "aria-label",
+          "Mistake",
+        );
+      } else {
+        expect(rows).toHaveLength(120);
+        expect.soft(rows[63].explanation).toContain("mate in 3");
+        expect.soft(rows[63].explanation).toContain("b4");
+        expect(rows[63].san).toBe("Rd1");
+        expect.soft(rows[63].grade).toBe("Miss");
+        expect.soft(rows[63].best.san).toBe("b5");
+        expect.soft(rows[63].best.mate).toBe(-3);
+        expect.soft(rows[62].grade).toBe("Mistake");
+        expect.soft(rows[63].after).toBeLessThan(-400);
+        await p.locator(".gameRow button").nth(63).click();
+        await expect(p.getByText(/You had a forced mate in 3/)).toBeVisible();
+        await button(p, "Explain").click();
+        await expect(p.locator(".studyInner")).toContainText("b5 blocks");
+        await expect(p.locator(".studyInner .line")).toContainText("b5");
+      }
+      await button(p, "First move").click();
+    }
+  });
+}
+test("import retries empty and truncated responses without losing games", async ({
+  page: p,
+}) => {
+  const prefix = "https://api.chess.com/pub/player/tempo/games/";
+  const month = prefix + new Date().toISOString().slice(0, 7).replace("-", "/");
+  let index = 0,
+    monthly = 0;
+  await p.route(prefix + "**", (route) => {
+    if (route.request().url() === month) {
+      if (++monthly === 1)
+        return route.fulfill({ status: 200, body: '{"games":[' });
+      return route.fulfill({ json: { games: [] } });
+    }
+    if (++index === 1) return route.fulfill({ status: 204 });
+    return route.fulfill({ json: { archives: [month] } });
+  });
+  await p.goto("/");
+  await button(p, "Import games").click();
+  await p.getByLabel("Chess.com username").fill("tempo");
+  await p.locator("dialog .primary").click();
+  await expect.poll(() => monthly).toBe(2);
+  await expect(p.locator(".notice")).toBeHidden();
+  expect(index).toBe(2);
+  await expect(p.locator(".subheading h2 span")).toHaveText("0");
+});
+test("persistent incomplete archives preserve existing games and allow retry", async ({
+  page: p,
+}) => {
+  await imported(p, "1. d4 d5 *");
+  await p.locator(".studyTitle button").click();
+  let requests = 0;
+  await p.route("**/tempo/games/archives", (route) =>
+    ++requests <= 3
+      ? route.fulfill({ status: 200, body: "" })
+      : route.fallback(),
+  );
+  await button(p, "Refresh").click();
+  await expect(p.locator(".notice")).toContainText("incomplete data", {
+    timeout: 9000,
+  });
+  await expect(p.locator(".card")).toHaveCount(1);
+  await button(p, "Retry").click();
+  await expect(p.locator(".notice")).toBeHidden();
+  await expect(p.locator(".card")).toHaveCount(1);
+  expect(requests).toBe(4);
+});
+
+test("review shows every classification in order with counts for each side", async ({
+  page: p,
+}) => {
+  await imported(p, "1. f3 e5 2. g4 Qh4# 0-1");
+  const grades = [
+    "Brilliant",
+    "Great",
+    "Tricky",
+    "Book",
+    "Best",
+    "Excellent",
+    "Good",
+    "Inaccuracy",
+    "Mistake",
+    "Miss",
+    "Blunder",
+  ];
+  const breakdown = p.getByRole("region", { name: "Move classifications" });
+  const rows = breakdown.locator(".gradeRow");
+  await expect(rows.locator("span")).toHaveText(grades);
+  const moves = p.locator(".gameRow button");
+  const played = await moves
+    .locator(".moveBadge")
+    .evaluateAll((icons) =>
+      icons.map((icon) => icon.getAttribute("aria-label")),
+    );
+  expect(played).toHaveLength(4);
+  for (const [i, grade] of grades.entries()) {
+    const row = rows.nth(i);
+    const counts = [0, 1].map(
+      (side) =>
+        played.filter((name, ply) => ply % 2 === side && name === grade).length,
+    );
+    await expect(row.locator("b")).toHaveText(counts.map(String));
+    await expect(row.locator(".moveBadge")).toHaveAttribute(
+      "aria-label",
+      grade,
+    );
+    if (counts[0] || counts[1]) await expect(row).toBeEnabled();
+    else await expect(row).toBeDisabled();
+  }
+  for (const width of [1360, 375]) {
+    await p.setViewportSize({ width, height: 880 });
+    await expect(rows.last()).toBeVisible();
+    expect(
+      await breakdown.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    if (process.env.TEMPO_SCREEN)
+      await breakdown.screenshot({
+        path: "test-results/grades-" + width + ".png",
+      });
+  }
+  await button(p, "Collapse move classifications").click();
+  await expect(rows.first()).toBeHidden();
+  await button(p, "Show move classifications").click();
+  await rows.nth(grades.indexOf(played[2]!)).click();
+  await expect(moves.nth(played.indexOf(played[2]))).toHaveClass("here");
+  await button(p, "First move").click();
+  await expect(rows.last()).toBeVisible();
 });

@@ -7,9 +7,20 @@ export function setAssetBase(url: string) {
   assetBase = url;
 }
 export async function asset<T>(name: string): Promise<T> {
-  const r = await fetch(new URL("generated/" + name + ".json", assetBase));
-  if (!r.ok) throw Error("Could not load the " + name + " data.");
-  return r.json();
+  const url = new URL("generated/" + name + ".json", assetBase);
+  for (const cache of ["default", "reload"] as const) {
+    try {
+      const r = await fetch(url, { cache });
+      if (r.ok) return await r.json();
+    } catch {
+      // Retry incomplete downloads without reusing the cached file.
+    }
+  }
+  throw Error(
+    "Tempo could not load the " +
+      name +
+      " data. Refresh the page and try again.",
+  );
 }
 type Info = { line?: number; replies?: Record<string, [number, number]> };
 type Opening = Entry & { length: number };
@@ -83,13 +94,12 @@ export function describe(b: Chess) {
 }
 export async function samples() {
   await loadCatalog();
-  const rows =
-    await asset<
-      (Omit<Game, keyof ReturnType<typeof describe> | "id" | "time"> & {
-        moves: string;
-        age: number;
-      })[]
-    >("samples");
+  const rows = await asset<
+    (Omit<Game, keyof ReturnType<typeof describe> | "id" | "time"> & {
+      moves: string;
+      age: number;
+    })[]
+  >("samples");
   return rows.map(({ age, moves, ...row }, i) => {
     const b = new Chess();
     for (const san of moves.split(" ")) b.move(san);

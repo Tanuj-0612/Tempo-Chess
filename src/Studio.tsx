@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import {
   ArrowLeft,
+  ChevronUp,
   ChevronLeft,
   ChevronRight,
   SkipBack,
@@ -22,6 +23,7 @@ import { Chess, Square } from "chess.js";
 import { Chessboard } from "react-chessboard";
 import { Game, Line, Row, Color, clock } from "./model";
 import { analyze, useEngine, uci } from "./engine";
+import { barPower as power } from "./grading";
 import { useReview } from "./useReview";
 
 const bad = ["Miss", "Blunder", "Mistake", "Inaccuracy"];
@@ -32,7 +34,59 @@ const format = (cp: number, mate?: number | null) =>
       ? (mate > 0 ? "+" : "−") + "M" + Math.abs(mate)
       : (cp > 0 ? "+" : "") + (cp / 100).toFixed(2);
 
-const power = (cp: number) => Math.tanh(cp / 500);
+function GradeBreakdown({
+  rows,
+  go,
+}: {
+  rows: Row[];
+  go: (ply: number) => void;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  return (
+    <section className="grades" aria-label="Move classifications">
+      <div id="gradeRows" hidden={!expanded}>
+        <div className="gradeColumns" aria-hidden="true">
+          <span>White</span>
+          <span>Black</span>
+        </div>
+        {grades.map((grade) => {
+          const matches = rows.filter((row) => row.grade === grade);
+          const white = matches.filter((row) => row.color === "white").length;
+          const black = matches.length - white;
+          return (
+            <button
+              key={grade}
+              className="gradeRow"
+              aria-label={grade + ", White " + white + ", Black " + black}
+              disabled={!matches.length}
+              onClick={() => go(rows.indexOf(matches[0]) + 1)}
+              style={{ color: gradeColor(grade) }}
+            >
+              <span>{grade}</span>
+              <b>{white}</b>
+              <MoveBadge grade={grade} />
+              <b>{black}</b>
+            </button>
+          );
+        })}
+      </div>
+      <button
+        className="gradeToggle"
+        aria-expanded={expanded}
+        aria-controls="gradeRows"
+        aria-label={
+          expanded
+            ? "Collapse move classifications"
+            : "Show move classifications"
+        }
+        onClick={() => setExpanded(!expanded)}
+      >
+        {!expanded && "Show move classifications"}
+        <ChevronUp size={21} />
+      </button>
+    </section>
+  );
+}
 function Graph({
   rows,
   ply,
@@ -150,6 +204,10 @@ export default function Studio({
       show(false);
     }
   }, [target, retry]);
+  const missedMate =
+    target?.grade === "Miss" &&
+    target.best.mate &&
+    target.best.mate * (target.color === "white" ? 1 : -1) > 0;
   const base = retry && target ? ply - 1 : ply;
   const exploring = mode && branch.length > 0;
   const variation =
@@ -195,7 +253,8 @@ export default function Studio({
   const canPlay = !preparing && !preview && (!mode || !!rows);
   const keys =
     rows?.flatMap((r, i) =>
-      bad.includes(r.grade) || ["Great", "Brilliant"].includes(r.grade)
+      bad.includes(r.grade) ||
+      ["Great", "Brilliant", "Tricky"].includes(r.grade)
         ? [i + 1]
         : [],
     ) ?? [];
@@ -353,11 +412,9 @@ export default function Studio({
         : (target?.after ?? rows?.[0].before);
   const mate = live
     ? best?.mate
-    : preview
+    : preview || retry
       ? target?.best.mate
-      : retry
-        ? undefined
-        : target?.mate;
+      : target?.mate;
   const player = (c: Color) => (
     <div className="row boardPlayer">
       <i className={c} />
@@ -661,28 +718,7 @@ export default function Studio({
                         <h2>Game summary</h2>
                         <small>{keys.length} key moments</small>
                       </div>
-                      <div className="grades">
-                        {grades.map((grade) => {
-                          const all = rows.filter((r) => r.grade === grade);
-                          return all.length ? (
-                            <button
-                              key={grade}
-                              onClick={() => go(rows.indexOf(all[0]) + 1)}
-                            >
-                              <b>
-                                {all.filter((r) => r.color === "white").length}
-                              </b>
-                              <span>
-                                <MoveBadge grade={grade} />
-                                {grade}
-                              </span>
-                              <b>
-                                {all.filter((r) => r.color === "black").length}
-                              </b>
-                            </button>
-                          ) : null;
-                        })}
-                      </div>
+                      <GradeBreakdown rows={rows} go={go} />
                       <button
                         className="primary wide"
                         onClick={() => go(next || 1)}
@@ -745,11 +781,22 @@ export default function Studio({
                         <>
                           <p>
                             {bad.includes(target.grade) && !reveal
-                              ? "The game move reduced " +
-                                target.color +
-                                "’s winning chances. Retry it or reveal the engine’s suggestion."
+                              ? missedMate
+                                ? "You had a forced mate in " +
+                                  Math.abs(target.best.mate!) +
+                                  ". Try to find the first move."
+                                : "The game move reduced " +
+                                  target.color +
+                                  "’s winning chances. Retry it or reveal the engine’s suggestion."
                               : target.explanation}
                           </p>
+                          {target.confidence && reveal && (
+                            <small className="gradeConfidence">
+                              {target.confidence} confidence · Depth{" "}
+                              {target.best.depth} before / {target.replyDepth}{" "}
+                              after
+                            </small>
+                          )}
                           {target.best.san !== target.san &&
                             (!bad.includes(target.grade) || reveal) && (
                               <button className="line" onClick={showBest}>

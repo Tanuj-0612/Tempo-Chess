@@ -8,13 +8,24 @@ const question = (
 
 const marks: Record<string, [string, ReactNode]> = {
   Brilliant: [
-    "#1baaa5",
+    "#23bda7",
     <g>
       <g transform="translate(11 0)">{bang}</g>
       <g transform="translate(19 0)">{bang}</g>
     </g>,
   ],
-  Great: ["#5c8bb0", <g transform="translate(15 0)">{bang}</g>],
+  Great: ["#76a1c6", <g transform="translate(15 0)">{bang}</g>],
+  Tricky: [
+    "#8467ec",
+    <g>
+      <g transform="translate(9 0)">{bang}</g>
+      <g transform="translate(19 0)">{question}</g>
+    </g>,
+  ],
+  Book: [
+    "#cf9c74",
+    <path d="M5 7.4c4-.8 7 .2 9 1.8v14c-2-1.6-5-2.6-9-1.8Zm20 0c-4-.8-7 .2-9 1.8v14c2-1.6 5-2.6 9-1.8Z" />,
+  ],
   Best: [
     "#81b64c",
     <path d="M15 3.4 18.3 11l8.2.7-6.2 5.4 1.9 8L15 20.9 7.8 25l1.9-8-6.2-5.4 8.2-.7Z" />,
@@ -24,10 +35,6 @@ const marks: Record<string, [string, ReactNode]> = {
     <path d="M5 13h4v11H5zM10.6 13c2.8-2.3 3.7-5.1 4.6-8.3 3.8-.4 4.1 2.9 2.7 6.9h5a2.4 2.4 0 0 1 2.3 3l-2.1 7.1a3 3 0 0 1-2.9 2.1h-5.8l-3.8-.9Z" />,
   ],
   Good: ["#96b47d", <path d="m4.7 15.7 3-3.2 5 4.9 9-10 3.5 3-12.3 13Z" />],
-  Book: [
-    "#a88965",
-    <path d="M5 7.4c4-.8 7 .2 9 1.8v14c-2-1.6-5-2.6-9-1.8Zm20 0c-4-.8-7 .2-9 1.8v14c2-1.6 5-2.6 9-1.8Z" />,
-  ],
   Inaccuracy: [
     "#f1bc36",
     <g>
@@ -35,13 +42,13 @@ const marks: Record<string, [string, ReactNode]> = {
       <g transform="translate(21 0)">{bang}</g>
     </g>,
   ],
-  Mistake: ["#e6912c", <g transform="translate(15 0)">{question}</g>],
+  Mistake: ["#fa9c4a", <g transform="translate(15 0)">{question}</g>],
   Miss: [
-    "#db5548",
+    "#ff7666",
     <path d="m6.5 9.6 3.1-3.1 5.4 5.4 5.4-5.4 3.1 3.1-5.4 5.4 5.4 5.4-3.1 3.1-5.4-5.4-5.4 5.4-3.1-3.1 5.4-5.4Z" />,
   ],
   Blunder: [
-    "#ca3431",
+    "#fa4639",
     <g transform="translate(1.5 1.5) scale(.9)">
       <g transform="translate(8.5 0)">{question}</g>
       <g transform="translate(21.5 0)">{question}</g>
