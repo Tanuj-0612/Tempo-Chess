@@ -5,14 +5,14 @@ import { useEngine, build as currentBuild, type Build } from "./engine";
 import type { Game } from "./model";
 
 type Job = {
-  status: "idle" | "queued" | "running" | "complete" | "failed" | "cancelled";
+  status: "idle" | "starting" | "running" | "complete" | "failed" | "cancelled";
   quality: Quality;
   done: number;
   elapsed: number;
   result?: Result;
   error?: string;
 };
-type Task = { controller: AbortController; job: Job };
+type Task = { controller: AbortController; job: Job; wake?: () => void };
 const tasks = new Map<string, Task>();
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((fn) => fn());
@@ -22,9 +22,27 @@ function subscribe(fn: () => void) {
     listeners.delete(fn);
   };
 }
-let queue = Promise.resolve();
+// The most recently opened review owns the next engine search. Older
+// reviews suspend between positions, keeping their boards and evaluations.
+const priority: Task[] = [];
+function promote(task: Task) {
+  if (task.controller.signal.aborted || task.job.status === "failed") return;
+  const index = priority.indexOf(task);
+  if (index >= 0) priority.splice(index, 1);
+  priority.push(task);
+  task.wake?.();
+}
+function release(task: Task) {
+  const index = priority.indexOf(task);
+  if (index < 0) return;
+  priority.splice(index, 1);
+  task.wake?.();
+  priority.at(-1)?.wake?.();
+}
+
 function cancelTask(task: Task) {
   task.controller.abort();
+  release(task);
   task.job = { ...task.job, status: "cancelled" };
   notify();
 }
@@ -34,7 +52,7 @@ export function cancelReviews() {
   notify();
 }
 // Review jobs belong to this tab, so leaving the board doesn't lose progress.
-// Serialize whole games while allowing live positions between searches.
+// The engine still serializes individual searches, including live analysis.
 function schedule(
   user: string,
   game: Game,
@@ -44,7 +62,10 @@ function schedule(
 ) {
   const id = gameKey(user, game),
     previous = tasks.get(id);
-  if (!again && previous?.job.quality === quality) return;
+  if (!again && previous?.job.quality === quality) {
+    promote(previous);
+    return;
+  }
   if (previous) cancelTask(previous);
   tasks.delete(id);
   const cached = lookup(user, game, build, quality);
@@ -54,14 +75,27 @@ function schedule(
   }
   const task: Task = {
     controller: new AbortController(),
-    job: { status: "queued", quality, done: 0, elapsed: 0 },
+    job: { status: "starting", quality, done: 0, elapsed: 0 },
   };
   tasks.set(id, task);
+  promote(task);
   notify();
-  queue = queue.then(async () => {
+  void (async () => {
     const { signal } = task.controller;
     if (signal.aborted) return;
-    const started = performance.now();
+    let started = performance.now();
+    const waitForTurn = async () => {
+      while (priority.at(-1) !== task) {
+        signal.throwIfAborted();
+        const paused = performance.now();
+        await new Promise<void>((resolve) => {
+          task.wake = resolve;
+        });
+        task.wake = undefined;
+        started += performance.now() - paused;
+      }
+      signal.throwIfAborted();
+    };
     const update = (done: number) => {
       if (signal.aborted) return;
       task.job = {
@@ -72,12 +106,15 @@ function schedule(
       };
       notify();
     };
-    update(0);
-    const tick = setInterval(() => update(task.job.done), 500);
+    const tick = setInterval(() => {
+      if (signal.aborted || task.wake) return;
+      task.job = { ...task.job, elapsed: performance.now() - started };
+      notify();
+    }, 500);
     try {
       if (currentBuild() !== build)
         throw Error("Engine changed. Retry the review.");
-      await review(user, game, quality, signal, update);
+      await review(user, game, quality, signal, update, waitForTurn);
       if (tasks.get(id) === task) tasks.delete(id);
     } catch (e) {
       if (!signal.aborted)
@@ -88,9 +125,10 @@ function schedule(
         };
     } finally {
       clearInterval(tick);
+      release(task);
       notify();
     }
-  });
+  })();
 }
 export function useReview(user: string, game: Game, active: boolean) {
   const { build } = useEngine();

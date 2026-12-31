@@ -28,22 +28,29 @@ export async function review(
   quality: Quality,
   signal: AbortSignal,
   progress: (n: number) => void,
+  waitForTurn?: () => Promise<void>,
 ): Promise<Result> {
-  const start = performance.now();
+  let start = performance.now();
   await Promise.all([initialize(), loadCatalog()]);
   signal.throwIfAborted();
+  progress(0);
   const engine = build(),
     deep = quality === "Deep",
     ms = budget * (deep ? 4 : 1);
   const limits = deep
     ? { normal: 16, verify: 21, mate: 24 }
     : { normal: 12, verify: 17, mate: 20 };
-  const evaluate = (
+  const evaluate = async (
     board: Chess,
     tactical = false,
     only?: string,
     probe = false,
   ) => {
+    if (waitForTurn) {
+      const waiting = performance.now();
+      await waitForTurn();
+      start += performance.now() - waiting;
+    }
     if (engine !== build()) throw Error("Engine changed. Restart review.");
     return search({
       board,

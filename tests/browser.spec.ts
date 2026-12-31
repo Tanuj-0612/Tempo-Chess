@@ -627,3 +627,39 @@ test("PGN games survive repeated refresh, JSON reconciliation and reload with th
   await expect(p.locator(".card")).toHaveCount(1);
   await expect(p.getByText("View review")).toBeVisible();
 });
+
+test("Deep review takes priority over another game and resumes the earlier review", async ({
+  page: p,
+}) => {
+  await p.goto("/");
+  await p.getByLabel("Stockfish engine").selectOption("Lite");
+  const open = async (i: number) =>
+    p.locator(".card").nth(i).locator(".soft").click();
+  const progress = p.locator(".reviewProgress progress");
+  const done = () => progress.evaluate((el: HTMLProgressElement) => el.value);
+  const back = () => p.locator(".studyTitle button").click();
+  await open(0);
+  await button(p, "Deep review").click();
+  await expect.poll(done, { timeout: 15000 }).toBeGreaterThan(0);
+  const before = await done();
+  await back();
+  await open(1);
+  await button(p, "Deep review").click();
+  await expect(p.getByText("Waiting for Stockfish")).toBeHidden({
+    timeout: 2000,
+  });
+  await expect.poll(done, { timeout: 15000 }).toBeGreaterThan(0);
+  await back();
+  await open(0);
+  await expect(button(p, "Deep review")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(await done()).toBeGreaterThanOrEqual(before);
+  await expect.poll(done, { timeout: 15000 }).toBeGreaterThan(before);
+  await button(p, "Cancel review").click();
+  await back();
+  await open(1);
+  await expect.poll(done, { timeout: 15000 }).toBeGreaterThan(1);
+  await button(p, "Cancel review").click();
+});

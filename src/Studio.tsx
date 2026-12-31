@@ -249,7 +249,7 @@ export default function Studio({
   const number = (i: number) =>
     String(+g.start.split(" ")[5] + Math.floor((i + first) / 2)) +
     ((i + first) % 2 ? "..." : ".");
-  const busy = job.status === "running" || job.status === "queued";
+  const busy = job.status === "running" || job.status === "starting";
   const canPlay = !preparing && !preview && (!mode || !!rows);
   const keys =
     rows?.flatMap((r, i) =>
@@ -855,8 +855,8 @@ export default function Studio({
                     <>
                       <LoaderCircle className="spin" />
                       <h2>
-                        {job.status === "queued"
-                          ? "Waiting for Stockfish"
+                        {job.status === "starting"
+                          ? "Starting Stockfish " + build
                           : "Reviewing your game"}
                       </h2>
                       {progress}
